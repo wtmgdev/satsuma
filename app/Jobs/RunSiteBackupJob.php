@@ -39,7 +39,9 @@ class RunSiteBackupJob implements ShouldQueue
         }
 
         try {
-            $remoteId = $client->createBackup($this->site);
+            // Reuse the remote backup across retries — creating a new one each
+            // attempt would pile up pending backups on the site.
+            $remoteId = $this->backup->remote_id ?? $client->createBackup($this->site);
 
             if ($remoteId === null) {
                 throw new \RuntimeException('The site did not accept the backup request.');
