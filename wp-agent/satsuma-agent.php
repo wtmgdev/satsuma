@@ -373,7 +373,8 @@ function satsuma_agent_run_update(WP_REST_Request $request): WP_REST_Response
 }
 
 /**
- * WP-Cron handler: dumps the DB and zips wp-content minus uploads/.
+ * WP-Cron handler: dumps the DB and zips the full WP install minus
+ * uploads/ — enough to roll back core, plugin, or theme updates.
  */
 add_action('satsuma_agent_run_backup', static function (string $backup_id): void {
     $backups = get_option('satsuma_agent_backups', []);
@@ -414,15 +415,17 @@ add_action('satsuma_agent_run_backup', static function (string $backup_id): void
         $zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE);
         $zip->addFile($sqlPath, 'database.sql');
         $uploadsBase = realpath($upload['basedir']);
+        $backupBase = realpath($dir);
         $iterator = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator(WP_CONTENT_DIR, FilesystemIterator::SKIP_DOTS)
+            new RecursiveDirectoryIterator(ABSPATH, FilesystemIterator::SKIP_DOTS)
         );
         foreach ($iterator as $file) {
-            $path = $file->getPathname();
-            if ($uploadsBase && strpos(realpath($path) ?: $path, $uploadsBase) === 0) {
+            $path = realpath($file->getPathname()) ?: $file->getPathname();
+            if (($uploadsBase && strpos($path, $uploadsBase) === 0)
+                || ($backupBase && strpos($path, $backupBase) === 0)) {
                 continue;
             }
-            $zip->addFile($path, 'wp-content/'.substr($path, strlen(WP_CONTENT_DIR) + 1));
+            $zip->addFile($file->getPathname(), substr($file->getPathname(), strlen(ABSPATH)));
         }
         $zip->close();
         unlink($sqlPath);

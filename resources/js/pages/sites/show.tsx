@@ -385,7 +385,7 @@ export default function SiteShow({
                             <CardHeader>
                                 <CardTitle>Backups</CardTitle>
                                 <CardDescription>
-                                    WP install backups (database + wp-content, excluding uploads). Kept for the last 5.
+                                    Full WordPress install backups (database + files, excluding uploads). Kept for the last 5.
                                 </CardDescription>
                             </CardHeader>
                             <CardContent>
