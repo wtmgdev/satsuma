@@ -36,7 +36,7 @@ class UpdateSiteComponentJob implements ShouldQueue
         }
 
         try {
-            if (!$this->preBackupDone) {
+            if (!$this->preBackupDone && !$this->hasRecentBackup()) {
                 $backup = $this->site->backups()->create(['status' => 'pending']);
                 (new RunSiteBackupJob($this->site, $backup))->handle($client, $credits);
 
@@ -71,5 +71,13 @@ class UpdateSiteComponentJob implements ShouldQueue
         } finally {
             Cache::forget("site:update:{$this->site->id}");
         }
+    }
+
+    private function hasRecentBackup(): bool
+    {
+        return $this->site->backups()
+            ->where('status', 'stored')
+            ->where('created_at', '>', now()->subDay())
+            ->exists();
     }
 }

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Satsuma Agent
  * Description: Connects this site to Satsuma for inventory scans, update tracking and monitoring.
- * Version: 0.9.0
+ * Version: 0.9.1
  * Requires PHP: 7.4
  * Author: Satsuma
  * Text Domain: satsuma-agent
@@ -436,9 +436,16 @@ add_action('satsuma_agent_run_backup', static function (string $backup_id): void
         }
         fclose($sql);
 
+        if (!class_exists('ZipArchive')) {
+            throw new RuntimeException('The PHP zip extension is not available on this site.');
+        }
+
         $zipPath = $dir.'/backup-'.$backup_id.'.zip';
         $zip = new ZipArchive();
-        $zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+        $open = $zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+        if ($open !== true) {
+            throw new RuntimeException("Could not create the backup zip (ZipArchive error {$open}).");
+        }
         $zip->addFile($sqlPath, 'database.sql');
         $uploadsBase = realpath($upload['basedir']);
         $backupBase = realpath($dir);
@@ -455,6 +462,10 @@ add_action('satsuma_agent_run_backup', static function (string $backup_id): void
         }
         $zip->close();
         unlink($sqlPath);
+
+        if (!is_file($zipPath) || filesize($zipPath) === 0) {
+            throw new RuntimeException('The backup zip was not written (disk space or permissions).');
+        }
 
         $backups[$backup_id] = array_merge($backups[$backup_id], [
             'status' => 'done',

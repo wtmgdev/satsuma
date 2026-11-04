@@ -42,11 +42,18 @@ class UpdateAllPendingJob implements ShouldQueue
                 return;
             }
 
-            $backup = $this->site->backups()->create(['status' => 'pending']);
-            (new RunSiteBackupJob($this->site, $backup))->handle($client, $credits);
+            $hasRecentBackup = $this->site->backups()
+                ->where('status', 'stored')
+                ->where('created_at', '>', now()->subDay())
+                ->exists();
 
-            if ($backup->fresh()->status !== 'stored') {
-                throw new \RuntimeException('Pre-update backup failed — updates aborted.');
+            if (!$hasRecentBackup) {
+                $backup = $this->site->backups()->create(['status' => 'pending']);
+                (new RunSiteBackupJob($this->site, $backup))->handle($client, $credits);
+
+                if ($backup->fresh()->status !== 'stored') {
+                    throw new \RuntimeException('Pre-update backup failed — updates aborted.');
+                }
             }
 
             $results = [];
