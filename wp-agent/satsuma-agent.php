@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Satsuma Agent
  * Description: Connects this site to Satsuma for inventory scans, update tracking and monitoring.
- * Version: 0.9.1
+ * Version: 0.9.2
  * Requires PHP: 7.4
  * Author: Satsuma
  * Text Domain: satsuma-agent
@@ -54,7 +54,12 @@ function satsuma_agent_capture_home(WP_REST_Request $request): void
     $home = (string) $request->get_header('X-Satsuma-Url');
 
     if ($home !== '' && filter_var($home, FILTER_VALIDATE_URL)) {
-        update_option('satsuma_agent_home', untrailingslashit($home), false);
+        $home = untrailingslashit($home);
+        if (get_option('satsuma_agent_home') !== $home) {
+            update_option('satsuma_agent_home', $home, false);
+            // Home changed — the cached latest-version probe is stale.
+            delete_transient('satsuma_agent_latest_version');
+        }
     }
 }
 
