@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Satsuma Agent
  * Description: Connects this site to Satsuma for inventory scans, update tracking and monitoring.
- * Version: 0.7.0
+ * Version: 0.8.0
  * Requires PHP: 7.4
  * Author: Satsuma
  * Text Domain: satsuma-agent
@@ -46,6 +46,63 @@ function satsuma_agent_authorize(WP_REST_Request $request): bool
     return $provided !== ''
         && $expected !== ''
         && hash_equals($expected, $provided);
+}
+
+/**
+ * HMAC-signed request check for write endpoints.
+ *
+ * X-Agent-Signature = HMAC_SHA256(token, "timestamp\nMETHOD\nroute\nnonce\nbody_sha256")
+ * The token itself never travels. Signatures die after five minutes and every
+ * nonce is single-use, so a captured request cannot be replayed.
+ *
+ * X-Agent-Action-Id + X-Agent-Action-Token additionally bind the request to
+ * one specific authorized action (token = HMAC_SHA256(token, action_id));
+ * each action id may be used only once.
+ */
+function satsuma_agent_verify_signature(WP_REST_Request $request): bool
+{
+    $secret = satsuma_agent_token();
+    $timestamp = (string) $request->get_header('X-Agent-Timestamp');
+    $nonce = (string) $request->get_header('X-Agent-Nonce');
+    $signature = (string) $request->get_header('X-Agent-Signature');
+    $action_id = (string) $request->get_header('X-Agent-Action-Id');
+    $action_token = (string) $request->get_header('X-Agent-Action-Token');
+
+    if ($secret === '' || $signature === '' || $nonce === '' || $action_id === '') {
+        return false;
+    }
+
+    if (!ctype_digit($timestamp) || abs(time() - (int) $timestamp) > 300) {
+        return false;
+    }
+
+    $route = '/'.ltrim($request->get_route(), '/');
+    $body_hash = hash('sha256', (string) $request->get_body());
+    $expected = hash_hmac(
+        'sha256',
+        $timestamp."\n".$request->get_method()."\n".$route."\n".$nonce."\n".$body_hash,
+        $secret,
+    );
+
+    if (!hash_equals($expected, $signature)) {
+        return false;
+    }
+
+    $expected_action = hash_hmac('sha256', $action_id, $secret);
+
+    if (!hash_equals($expected_action, $action_token)) {
+        return false;
+    }
+
+    foreach (['nonce' => $nonce, 'action' => $action_id] as $kind => $value) {
+        $key = 'satsuma_agent_used_'.md5($kind.$value);
+        if (get_transient($key) !== false) {
+            return false;
+        }
+        set_transient($key, 1, 600);
+    }
+
+    return true;
 }
 
 /**
@@ -170,8 +227,218 @@ add_action(
                 ]);
             },
         ]);
+
+        register_rest_route('agent/v1', '/update', [
+            'methods' => 'POST',
+            'permission_callback' => 'satsuma_agent_verify_signature',
+            'args' => [
+                'type' => ['required' => true, 'enum' => ['plugin', 'theme', 'core']],
+                'slug' => ['required' => false, 'type' => 'string'],
+            ],
+            'callback' => 'satsuma_agent_run_update',
+        ]);
+
+        register_rest_route('agent/v1', '/backup', [
+            'methods' => 'POST',
+            'permission_callback' => 'satsuma_agent_verify_signature',
+            'callback' => static function (): WP_REST_Response {
+                $backup_id = wp_generate_uuid4();
+                $backups = get_option('satsuma_agent_backups', []);
+                $backups[$backup_id] = ['status' => 'pending', 'created_at' => time()];
+                update_option('satsuma_agent_backups', $backups, false);
+                wp_schedule_single_event(time(), 'satsuma_agent_run_backup', [$backup_id]);
+                if (function_exists('spawn_cron')) {
+                    spawn_cron();
+                }
+
+                return rest_ensure_response(['backup_id' => $backup_id]);
+            },
+        ]);
+
+        register_rest_route('agent/v1', '/backup/(?P<id>[a-f0-9-]+)', [
+            'methods' => 'GET',
+            'permission_callback' => 'satsuma_agent_verify_signature',
+            'callback' => static function (WP_REST_Request $request): WP_REST_Response {
+                $backups = get_option('satsuma_agent_backups', []);
+                $backup = $backups[$request->get_param('id')] ?? null;
+                if ($backup === null) {
+                    return new WP_REST_Response(['error' => 'unknown backup'], 404);
+                }
+                unset($backup['file'], $backup['token']);
+
+                return rest_ensure_response($backup);
+            },
+        ]);
+
+        register_rest_route('agent/v1', '/backup/(?P<id>[a-f0-9-]+)/download', [
+            'methods' => 'GET',
+            'permission_callback' => static function (WP_REST_Request $request): bool {
+                $secret = satsuma_agent_token();
+                $token = (string) $request->get_param('token');
+                $expected = hash_hmac('sha256', 'backup-download:'.$request->get_param('id'), $secret);
+                if ($secret === '' || !hash_equals($expected, $token)) {
+                    return false;
+                }
+                // One-time use: reject if this backup was already downloaded.
+                return get_transient('satsuma_agent_dl_'.md5($request->get_param('id'))) === false;
+            },
+            'callback' => static function (WP_REST_Request $request): void {
+                $backups = get_option('satsuma_agent_backups', []);
+                $backup = $backups[$request->get_param('id')] ?? null;
+                $file = $backup['file'] ?? null;
+                if ($file === null || !is_readable($file)) {
+                    status_header(404);
+                    exit;
+                }
+                set_transient('satsuma_agent_dl_'.md5($request->get_param('id')), 1, 86400);
+                header('Content-Type: application/zip');
+                header('Content-Length: '.filesize($file));
+                header('Content-Disposition: attachment; filename="satsuma-backup-'.$request->get_param('id').'.zip"');
+                readfile($file);
+                exit;
+            },
+        ]);
     }
 );
+
+/**
+ * Signed /update handler — runs the appropriate WP upgrader with a silent skin.
+ */
+function satsuma_agent_run_update(WP_REST_Request $request): WP_REST_Response
+{
+    require_once ABSPATH.'wp-admin/includes/file.php';
+    require_once ABSPATH.'wp-admin/includes/update.php';
+    require_once ABSPATH.'wp-admin/includes/plugin.php';
+    require_once ABSPATH.'wp-admin/includes/class-wp-upgrader.php';
+    require_once ABSPATH.'wp-admin/includes/theme.php';
+
+    if (!WP_Filesystem()) {
+        return new WP_REST_Response(['success' => false, 'error' => 'filesystem'], 200);
+    }
+
+    $type = $request->get_param('type');
+    $slug = (string) $request->get_param('slug');
+    $skin = new Automatic_Upgrader_Skin();
+
+    if ($type === 'plugin') {
+        $file = null;
+        foreach (get_plugins() as $candidate => $data) {
+            $pluginSlug = dirname($candidate) === '.' ? sanitize_key($data['Name']) : dirname($candidate);
+            if ($pluginSlug === $slug) {
+                $file = $candidate;
+                break;
+            }
+        }
+        if ($file === null) {
+            return rest_ensure_response(['success' => false, 'error' => 'plugin not found']);
+        }
+        $old = get_plugins()[$file]['Version'] ?? null;
+        $result = (new Plugin_Upgrader($skin))->upgrade($file);
+        $new = get_plugins()[$file]['Version'] ?? null;
+    } elseif ($type === 'theme') {
+        if (wp_get_theme($slug)->exists() === false) {
+            return rest_ensure_response(['success' => false, 'error' => 'theme not found']);
+        }
+        $old = wp_get_theme($slug)->get('Version');
+        $result = (new Theme_Upgrader($skin))->upgrade($slug);
+        $new = wp_get_theme($slug)->get('Version');
+    } else {
+        $updates = get_core_updates(['dismissed' => false]);
+        $offer = null;
+        foreach (satsuma_agent_to_array($updates) as $candidate) {
+            $candidate = satsuma_agent_to_array($candidate);
+            if (($candidate['response'] ?? '') === 'upgrade') {
+                $offer = (object) $candidate;
+                break;
+            }
+        }
+        if ($offer === null) {
+            return rest_ensure_response(['success' => false, 'error' => 'no core update available']);
+        }
+        $old = get_bloginfo('version');
+        $result = (new Core_Upgrader($skin))->upgrade($offer);
+        $new = $offer->version ?? null;
+    }
+
+    $errorMessages = is_wp_error($result)
+        ? $result->get_error_messages()
+        : array_values(array_filter((array) $skin->get_upgrade_messages(), 'is_string'));
+
+    return rest_ensure_response([
+        'success' => $result === true,
+        'old_version' => $old,
+        'new_version' => $new,
+        'error' => $result === true ? null : ($errorMessages[0] ?? 'upgrade failed'),
+    ]);
+}
+
+/**
+ * WP-Cron handler: dumps the DB and zips wp-content minus uploads/.
+ */
+add_action('satsuma_agent_run_backup', static function (string $backup_id): void {
+    $backups = get_option('satsuma_agent_backups', []);
+    if (!isset($backups[$backup_id])) {
+        return;
+    }
+    $backups[$backup_id]['status'] = 'running';
+    update_option('satsuma_agent_backups', $backups, false);
+
+    try {
+        $upload = wp_upload_dir();
+        $dir = $upload['basedir'].'/satsuma-backups';
+        wp_mkdir_p($dir);
+        if (!is_dir($dir) || !is_writable($dir)) {
+            throw new RuntimeException("Backup directory is not writable: {$dir}");
+        }
+        if (!file_exists($dir.'/.htaccess')) {
+            file_put_contents($dir.'/.htaccess', "Require all denied\nDeny from all\n");
+        }
+
+        $sqlPath = $dir.'/db-'.$backup_id.'.sql';
+        $sql = fopen($sqlPath, 'w');
+        global $wpdb;
+        foreach ($wpdb->get_col('SHOW TABLES') as $table) {
+            $create = $wpdb->get_row('SHOW CREATE TABLE `'.$table.'`', ARRAY_N);
+            fwrite($sql, "DROP TABLE IF EXISTS `$table`;\n".$create[1].";\n\n");
+            $rows = $wpdb->get_results('SELECT * FROM `'.$table.'`', ARRAY_N);
+            foreach ($rows as $row) {
+                $values = implode(',', array_map(static fn ($v) => $v === null ? 'NULL' : "'".esc_sql($v)."'", $row));
+                fwrite($sql, "INSERT INTO `$table` VALUES ($values);\n");
+            }
+            fwrite($sql, "\n");
+        }
+        fclose($sql);
+
+        $zipPath = $dir.'/backup-'.$backup_id.'.zip';
+        $zip = new ZipArchive();
+        $zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+        $zip->addFile($sqlPath, 'database.sql');
+        $uploadsBase = realpath($upload['basedir']);
+        $iterator = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator(WP_CONTENT_DIR, FilesystemIterator::SKIP_DOTS)
+        );
+        foreach ($iterator as $file) {
+            $path = $file->getPathname();
+            if ($uploadsBase && strpos(realpath($path) ?: $path, $uploadsBase) === 0) {
+                continue;
+            }
+            $zip->addFile($path, 'wp-content/'.substr($path, strlen(WP_CONTENT_DIR) + 1));
+        }
+        $zip->close();
+        unlink($sqlPath);
+
+        $backups[$backup_id] = array_merge($backups[$backup_id], [
+            'status' => 'done',
+            'file' => $zipPath,
+            'size' => filesize($zipPath),
+            'sha256' => hash_file('sha256', $zipPath),
+        ]);
+    } catch (Throwable $e) {
+        $backups[$backup_id]['status'] = 'failed';
+        $backups[$backup_id]['error'] = $e->getMessage();
+    }
+    update_option('satsuma_agent_backups', $backups, false);
+});
 
 add_action(
     'admin_menu',

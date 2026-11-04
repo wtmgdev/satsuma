@@ -33,6 +33,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('sites/{site}/scan', [SiteController::class, 'scan'])->name('sites.scan');
     Route::post('sites/{site}/ping', [SiteController::class, 'ping'])->name('sites.ping');
     Route::post('sites/{site}/pagespeed', [SiteController::class, 'runPageSpeed'])->name('sites.pagespeed');
+    Route::post('sites/{site}/update-component', [SiteController::class, 'updateComponent'])->name('sites.update-component');
+    Route::post('sites/{site}/update-all', [SiteController::class, 'updateAllPending'])->name('sites.update-all');
+    Route::post('sites/{site}/backup', [SiteController::class, 'runBackup'])->name('sites.backup');
+    Route::get('sites/{site}/backups/{backup}/download', [SiteController::class, 'downloadBackup'])->name('sites.backups.download');
 
     Route::get('notifications', [NotificationController::class, 'index'])->name('notifications.index');
     Route::get('usage', [UsageController::class, 'index'])->name('usage');

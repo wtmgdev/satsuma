@@ -7,6 +7,8 @@ return [
         'pagespeed_analysis' => 1,
         'ai_summary' => 1,
         'crawl_page' => 1,
+        'site_update' => 1,
+        'site_backup' => 3,
     ],
 
     // Our estimated external cost per unit (USD) — powers spend analytics.
@@ -14,6 +16,8 @@ return [
         'pagespeed_analysis' => 0.002,
         'ai_summary' => 0.004,
         'crawl_page' => 0.01,
+        'site_update' => 0.0,
+        'site_backup' => 0.005,
     ],
 
     // Monthly allowance when an organization has no explicit one set.

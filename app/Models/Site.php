@@ -74,4 +74,9 @@ class Site extends Model
     {
         return $this->hasMany(SiteTheme::class);
     }
+
+    public function backups(): HasMany
+    {
+        return $this->hasMany(SiteBackup::class);
+    }
 }

@@ -2,6 +2,7 @@ import { Form, Head, router } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
+    ArrowUpCircle,
     Check,
     Copy,
     Download,
@@ -9,6 +10,7 @@ import {
     Eye,
     EyeOff,
     Globe,
+    HardDriveDownload,
     Pencil,
     PlugZap,
     Puzzle,
@@ -24,7 +26,11 @@ import {
     index as sitesIndex,
     ping as sitePing,
     scan as siteScan,
+    updateComponent as siteUpdateComponent,
+    updateAll as siteUpdateAll,
+    backup as siteBackup,
 } from '@/routes/sites';
+import { download as backupDownload } from '@/routes/sites/backups';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
@@ -131,6 +137,7 @@ export default function SiteShow({
     agentPluginVersion,
     vulnerabilities,
     analyses,
+    backups,
 }: {
     site: Site;
     clients: Client[];
@@ -142,6 +149,7 @@ export default function SiteShow({
     agentPluginVersion: string | null;
     vulnerabilities: VulnerabilitySummary;
     analyses: SiteAnalyses;
+    backups: { id: number; status: string; size: number | null; created_at: string }[];
 }) {
     const runScan = () => {
         router.post(siteScan(site).url, {}, { preserveScroll: true });
@@ -149,6 +157,14 @@ export default function SiteShow({
 
     const testConnection = () => {
         router.post(sitePing(site).url, {}, { preserveScroll: true });
+    };
+
+    const runBackup = () => {
+        router.post(siteBackup(site).url, {}, { preserveScroll: true });
+    };
+
+    const updateAll = () => {
+        router.post(siteUpdateAll(site).url, {}, { preserveScroll: true });
     };
 
     const working = site.scan_status !== 'idle';
@@ -198,6 +214,14 @@ export default function SiteShow({
                             </CardDescription>
                         </div>
                         <div className="flex gap-2">
+                            <Button size="sm" variant="outline" onClick={updateAll}>
+                                <ArrowUpCircle data-icon="inline-start" />
+                                Update all
+                            </Button>
+                            <Button size="sm" variant="outline" onClick={runBackup}>
+                                <HardDriveDownload data-icon="inline-start" />
+                                Backup now
+                            </Button>
                             <Button size="sm" variant="outline" onClick={testConnection}>
                                 <PlugZap data-icon="inline-start" />
                                 Test Connection
@@ -286,6 +310,9 @@ export default function SiteShow({
                             Themes{site.themes?.length ? ` · ${site.themes.length}` : ''}
                         </TabsTrigger>
                         <TabsTrigger value="performance">Performance</TabsTrigger>
+                        <TabsTrigger value="backups">
+                            Backups{backups.length ? ` · ${backups.length}` : ''}
+                        </TabsTrigger>
                         <TabsTrigger value="server">Server info</TabsTrigger>
                     </TabsList>
 
@@ -345,6 +372,70 @@ export default function SiteShow({
                                             <EmptyTitle>Nothing scanned yet</EmptyTitle>
                                             <EmptyDescription>
                                                 Run a scan to fetch the theme inventory.
+                                            </EmptyDescription>
+                                        </EmptyHeader>
+                                    </Empty>
+                                )}
+                            </CardContent>
+                        </Card>
+                    </TabsContent>
+
+                    <TabsContent value="backups">
+                        <Card>
+                            <CardHeader>
+                                <CardTitle>Backups</CardTitle>
+                                <CardDescription>
+                                    WP install backups (database + wp-content, excluding uploads). Kept for the last 5.
+                                </CardDescription>
+                            </CardHeader>
+                            <CardContent>
+                                {backups.length ? (
+                                    <Table>
+                                        <TableHeader>
+                                            <TableRow>
+                                                <TableHead>Date</TableHead>
+                                                <TableHead>Status</TableHead>
+                                                <TableHead>Size</TableHead>
+                                                <TableHead className="w-0" />
+                                            </TableRow>
+                                        </TableHeader>
+                                        <TableBody>
+                                            {backups.map((b) => (
+                                                <TableRow key={b.id}>
+                                                    <TableCell className="text-muted-foreground">
+                                                        {new Date(b.created_at).toLocaleString()}
+                                                    </TableCell>
+                                                    <TableCell>
+                                                        <Badge variant={b.status === 'stored' ? 'outline' : 'secondary'}>
+                                                            {b.status}
+                                                        </Badge>
+                                                    </TableCell>
+                                                    <TableCell className="text-muted-foreground">
+                                                        {b.size ? `${(b.size / 1024 / 1024).toFixed(1)} MB` : '—'}
+                                                    </TableCell>
+                                                    <TableCell>
+                                                        {b.status === 'stored' && (
+                                                            <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" asChild>
+                                                                <a href={backupDownload({ site: site.id, backup: b.id }).url}>
+                                                                    <Download className="mr-1 size-3" />
+                                                                    Download
+                                                                </a>
+                                                            </Button>
+                                                        )}
+                                                    </TableCell>
+                                                </TableRow>
+                                            ))}
+                                        </TableBody>
+                                    </Table>
+                                ) : (
+                                    <Empty>
+                                        <EmptyHeader>
+                                            <EmptyMedia variant="icon">
+                                                <HardDriveDownload />
+                                            </EmptyMedia>
+                                            <EmptyTitle>No backups yet</EmptyTitle>
+                                            <EmptyDescription>
+                                                Backups are also taken automatically before every update.
                                             </EmptyDescription>
                                         </EmptyHeader>
                                     </Empty>
@@ -455,9 +546,25 @@ function ComponentTable({
                         </TableCell>
                         <TableCell>
                             {item.update_available ? (
-                                <Badge variant="secondary">
-                                    {item.version} → {item.new_version}
-                                </Badge>
+                                <span className="flex items-center gap-2">
+                                    <Badge variant="secondary">
+                                        {item.version} → {item.new_version}
+                                    </Badge>
+                                    <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        className="h-6 px-2 text-xs"
+                                        onClick={() =>
+                                            router.post(
+                                                siteUpdateComponent(item.site_id).url,
+                                                { type, slug: item.slug },
+                                                { preserveScroll: true },
+                                            )
+                                        }
+                                    >
+                                        Update
+                                    </Button>
+                                </span>
                             ) : (
                                 <span className="text-sm text-muted-foreground">Up to date</span>
                             )}

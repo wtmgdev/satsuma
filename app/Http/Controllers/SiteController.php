@@ -7,11 +7,15 @@ use App\Http\Requests\StoreSiteRequest;
 use App\Http\Requests\UpdateSiteRequest;
 use App\Jobs\PingSiteJob;
 use App\Jobs\RunPageSpeedJob;
+use App\Jobs\RunSiteBackupJob;
 use App\Jobs\SyncSiteStatusJob;
+use App\Jobs\UpdateAllPendingJob;
+use App\Jobs\UpdateSiteComponentJob;
 use App\Models\Client;
 use App\Models\Organization;
 use App\Models\SiteAnalysis;
 use App\Models\Site;
+use App\Models\SiteBackup;
 use App\ScanStatus;
 use App\Services\CreditService;
 use App\Services\VulnerabilityService;
@@ -21,7 +25,9 @@ use App\ConnectionStatus;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -115,6 +121,8 @@ class SiteController extends Controller
                 'pagespeed_mobile' => SiteAnalysis::latestFor($site, 'pagespeed_mobile'),
                 'pagespeed_desktop' => SiteAnalysis::latestFor($site, 'pagespeed_desktop'),
             ],
+            'backups' => $site->backups()->latest()->limit(10)->get()
+                ->map(fn (SiteBackup $b) => $b->only(['id', 'status', 'size', 'created_at'])),
         ]);
     }
 
@@ -145,6 +153,73 @@ class SiteController extends Controller
 
         return redirect()->route('sites.show', $site)
             ->flashToast('info', 'PageSpeed analysis queued — results appear in the Performance tab in a minute or two.');
+    }
+
+    public function updateComponent(Request $request, Site $site, DispatchSiteJob $dispatch, CreditService $credits): RedirectResponse
+    {
+        $this->authorize('update', $site);
+
+        $validated = $request->validate([
+            'type' => ['required', Rule::in(['plugin', 'theme', 'core'])],
+            'slug' => ['required_unless:type,core', 'nullable', 'string', 'max:200'],
+        ]);
+
+        if (! $credits->charge($site->organization, ['site_update' => 1], $request->user(), $site)) {
+            return redirect()->route('sites.show', $site)
+                ->flashToast('error', 'Not enough credits for an update run.');
+        }
+
+        $dispatch->handle($site, new UpdateSiteComponentJob($site, $validated['type'], $validated['slug'] ?? null));
+
+        return redirect()->route('sites.show', $site)
+            ->flashToast('info', 'Update queued — a backup is taken first, then the update runs.');
+    }
+
+    public function updateAllPending(Request $request, Site $site, DispatchSiteJob $dispatch, CreditService $credits): RedirectResponse
+    {
+        $this->authorize('update', $site);
+
+        $pending = $site->plugins()->where('update_available', true)->count()
+            + $site->themes()->where('update_available', true)->count()
+            + ($site->core_update_available ? 1 : 0);
+
+        if ($pending === 0) {
+            return redirect()->route('sites.show', $site)->flashToast('info', 'Nothing to update.');
+        }
+
+        if (! $credits->charge($site->organization, ['site_update' => $pending], $request->user(), $site)) {
+            return redirect()->route('sites.show', $site)
+                ->flashToast('error', 'Not enough credits for an update run.');
+        }
+
+        $dispatch->handle($site, new UpdateAllPendingJob($site));
+
+        return redirect()->route('sites.show', $site)
+            ->flashToast('info', "{$pending} updates queued — a backup is taken first.");
+    }
+
+    public function runBackup(Request $request, Site $site, DispatchSiteJob $dispatch, CreditService $credits): RedirectResponse
+    {
+        $this->authorize('update', $site);
+
+        if (! $credits->charge($site->organization, ['site_backup' => 1], $request->user(), $site)) {
+            return redirect()->route('sites.show', $site)
+                ->flashToast('error', 'Not enough credits for a backup.');
+        }
+
+        $backup = $site->backups()->create(['user_id' => $request->user()->id]);
+        $dispatch->handle($site, new RunSiteBackupJob($site, $backup));
+
+        return redirect()->route('sites.show', $site)
+            ->flashToast('info', 'Backup queued — it appears in the Backups tab when ready.');
+    }
+
+    public function downloadBackup(Site $site, SiteBackup $backup)
+    {
+        $this->authorize('view', $site);
+        abort_unless($backup->site_id === $site->id && $backup->status === 'stored' && $backup->path, 404);
+
+        return Storage::download($backup->path, "backup-{$site->name}-{$backup->created_at->format('Y-m-d')}.zip");
     }
 
     /**
