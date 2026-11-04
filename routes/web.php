@@ -11,6 +11,10 @@ use Illuminate\Support\Facades\Route;
 
 Route::inertia('/', 'welcome')->name('home');
 
+// Public endpoints the agent plugin hits for self-updates.
+Route::get('agent/latest', [AgentPluginController::class, 'latest'])->name('agent.latest');
+Route::get('agent/download', [AgentPluginController::class, 'download'])->name('agent.download');
+
 Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('dashboard', DashboardController::class)->name('dashboard');
     Route::get('agent-plugin/download', [AgentPluginController::class, 'download'])

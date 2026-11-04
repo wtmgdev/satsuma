@@ -21,6 +21,7 @@ class WordPressClientService
                 ->connectTimeout(5)
                 ->withHeaders([
                     'X-Agent-Token' => $site->api_token,
+                    'X-Satsuma-Url' => rtrim(config('app.url'), '/'),
                 ])
                 ->get('/wp-json/agent/v1/system-info');
 
@@ -51,6 +52,7 @@ class WordPressClientService
                 ->connectTimeout(3)
                 ->withHeaders([
                     'X-Agent-Token' => $site->api_token,
+                    'X-Satsuma-Url' => rtrim(config('app.url'), '/'),
                 ])
                 ->get('/wp-json/agent/v1/ping');
 
@@ -177,6 +179,7 @@ class WordPressClientService
                 'X-Agent-Signature' => $signature,
                 'X-Agent-Action-Id' => $actionId,
                 'X-Agent-Action-Token' => hash_hmac('sha256', $actionId, $site->api_token),
+                'X-Satsuma-Url' => rtrim(config('app.url'), '/'),
             ])
             ->send($method, $path);
     }

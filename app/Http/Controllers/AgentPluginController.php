@@ -30,6 +30,16 @@ class AgentPluginController extends Controller
         return $matches[1] ?? null;
     }
 
+    /**
+     * Public version probe for agent self-update checks: {"version": "x.y.z"}.
+     */
+    public function latest(): array
+    {
+        abort_unless(self::version() !== null, 404);
+
+        return ['version' => self::version()];
+    }
+
     public function download(): BinaryFileResponse
     {
         $pluginPath = self::pluginPath();

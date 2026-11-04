@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Satsuma Agent
  * Description: Connects this site to Satsuma for inventory scans, update tracking and monitoring.
- * Version: 0.8.0
+ * Version: 0.9.0
  * Requires PHP: 7.4
  * Author: Satsuma
  * Text Domain: satsuma-agent
@@ -36,12 +36,36 @@ function satsuma_agent_token(): string
 }
 
 /**
+ * The running plugin version, parsed from our own header.
+ */
+function satsuma_agent_version(): string
+{
+    $data = get_file_data(__FILE__, ['Version' => 'Version']);
+
+    return is_string($data['Version'] ?? null) ? $data['Version'] : '0.0.0';
+}
+
+/**
+ * Remember which Satsuma instance manages this site. Sent as the
+ * X-Satsuma-Url header on authorized requests; used for self-update checks.
+ */
+function satsuma_agent_capture_home(WP_REST_Request $request): void
+{
+    $home = (string) $request->get_header('X-Satsuma-Url');
+
+    if ($home !== '' && filter_var($home, FILTER_VALIDATE_URL)) {
+        update_option('satsuma_agent_home', untrailingslashit($home), false);
+    }
+}
+
+/**
  * Shared token check for all agent REST routes.
  */
 function satsuma_agent_authorize(WP_REST_Request $request): bool
 {
     $provided = (string) $request->get_header('X-Agent-Token');
     $expected = satsuma_agent_token();
+    satsuma_agent_capture_home($request);
 
     return $provided !== ''
         && $expected !== ''
@@ -67,6 +91,7 @@ function satsuma_agent_verify_signature(WP_REST_Request $request): bool
     $signature = (string) $request->get_header('X-Agent-Signature');
     $action_id = (string) $request->get_header('X-Agent-Action-Id');
     $action_token = (string) $request->get_header('X-Agent-Action-Token');
+    satsuma_agent_capture_home($request);
 
     if ($secret === '' || $signature === '' || $nonce === '' || $action_id === '') {
         return false;
@@ -363,12 +388,13 @@ function satsuma_agent_run_update(WP_REST_Request $request): WP_REST_Response
     $errorMessages = is_wp_error($result)
         ? $result->get_error_messages()
         : array_values(array_filter((array) $skin->get_upgrade_messages(), 'is_string'));
+    $error = $result === true ? null : (end($errorMessages) ?: 'upgrade failed');
 
     return rest_ensure_response([
         'success' => $result === true,
         'old_version' => $old,
         'new_version' => $new,
-        'error' => $result === true ? null : ($errorMessages[0] ?? 'upgrade failed'),
+        'error' => $error,
     ]);
 }
 
@@ -557,6 +583,46 @@ function satsuma_agent_render_settings_page(): void
     </div>
     <?php
 }
+
+/**
+ * Self-update: when the connected Satsuma instance ships a newer agent,
+ * inject it into WordPress's update transient so wp-admin and Satsuma's
+ * own /update endpoint can upgrade this plugin. The home URL is learned
+ * from the X-Satsuma-Url header on authorized requests — no config needed.
+ * The latest-version probe is cached for 12 hours.
+ */
+add_filter('pre_set_site_transient_update_plugins', static function ($transient) {
+    $home = (string) get_option('satsuma_agent_home', '');
+
+    if ($home === '') {
+        return $transient;
+    }
+
+    $latest = get_transient('satsuma_agent_latest_version');
+
+    if ($latest === false) {
+        $response = wp_remote_get($home.'/agent/latest', ['timeout' => 5]);
+        $latest = is_wp_error($response)
+            ? ''
+            : (string) (json_decode(wp_remote_retrieve_body($response), true)['version'] ?? '');
+        set_transient('satsuma_agent_latest_version', $latest, 12 * HOUR_IN_SECONDS);
+    }
+
+    if ($latest === '' || !version_compare($latest, satsuma_agent_version(), '>')) {
+        return $transient;
+    }
+
+    $file = plugin_basename(__FILE__);
+    $transient->response[$file] = (object) [
+        'slug' => 'satsuma-agent',
+        'plugin' => $file,
+        'new_version' => $latest,
+        'package' => $home.'/agent/download',
+        'url' => $home,
+    ];
+
+    return $transient;
+});
 
 if (defined('WP_CLI') && WP_CLI) {
     WP_CLI::add_command('satsuma token', static function ($args): void {
