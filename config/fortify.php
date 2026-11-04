@@ -161,7 +161,7 @@ return [
     */
 
     'features' => [
-        Features::registration(),
+        // Registration is invite-only — users join via organization invites.
         Features::resetPasswords(),
         Features::emailVerification(),
         Features::twoFactorAuthentication([
