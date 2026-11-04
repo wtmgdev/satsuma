@@ -167,6 +167,20 @@ export default function SiteShow({
         router.post(siteUpdateAll(site).url, {}, { preserveScroll: true });
     };
 
+    const updateAgent = () => {
+        router.post(
+            siteUpdateComponent(site.id).url,
+            { type: 'plugin', slug: 'satsuma-agent' },
+            { preserveScroll: true },
+        );
+    };
+
+    const agentPlugin = site.plugins?.find((p) => p.slug === 'satsuma-agent');
+    const agentOutdated =
+        agentPlugin &&
+        agentPluginVersion &&
+        versionCompare(agentPlugin.version, agentPluginVersion) < 0;
+
     const working = site.scan_status !== 'idle';
 
     usePollWhile(working || site.connection_status === 'offline', ['site']);
@@ -214,6 +228,12 @@ export default function SiteShow({
                             </CardDescription>
                         </div>
                         <div className="flex gap-2">
+                            {agentOutdated && (
+                                <Button size="sm" onClick={updateAgent}>
+                                    <ArrowUpCircle data-icon="inline-start" />
+                                    Update agent {agentPlugin.version} → {agentPluginVersion}
+                                </Button>
+                            )}
                             <Button size="sm" variant="outline" onClick={updateAll}>
                                 <ArrowUpCircle data-icon="inline-start" />
                                 Update all
